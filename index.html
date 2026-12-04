@@ -47,6 +47,13 @@
     padding-left: 40px; font-size: 17px; font-weight: 700; pointer-events: none; }
   #knob { position: absolute; top: 6px; left: 6px; width: 52px; height: 52px; border-radius: 50%; border: 0;
     background: #fff; color: #c62828; font-size: 24px; font-weight: 800; cursor: grab; touch-action: none; }
+  #flash { position: fixed; inset: 0; pointer-events: none; z-index: 5;
+    background: rgba(198,40,40,.30); box-shadow: inset 0 0 0 14px #c62828;
+    animation: blink 1.2s ease-in-out infinite; }
+  #flash[hidden] { display: none; }
+  #slider { z-index: 6; }
+  @keyframes blink { 0%, 100% { opacity: 0; } 50% { opacity: 1; } }
+  @media (prefers-reduced-motion: reduce) { #flash { animation: none; opacity: .7; } }
 </style>
 </head>
 <body>
@@ -68,6 +75,7 @@
   </div>
   <footer>창현고등학교 · 이 페이지는 별도의 접속 기록이나 개인정보를 수집하지 않습니다(호스팅 서비스인 GitHub의 기본 로그는 제외).</footer>
 </main>
+<div id="flash" aria-hidden="true" hidden></div>
 <div id="slider" hidden>
   <span class="label">밀어서 소리 끄기 »</span>
   <button id="knob" type="button" aria-label="오른쪽으로 밀어서 소리 끄기">→</button>
@@ -77,14 +85,45 @@
   var SECONDS = 30;      // 자동으로 꺼지는 시간(초)
   var VOLUME = 0.25;     // 음량(0~1)
   var Ctx = window.AudioContext || window.webkitAudioContext;
-  if (!Ctx) return;
+  var flash = document.getElementById('flash');
   var slider = document.getElementById('slider'), knob = document.getElementById('knob');
-  var ctx = new Ctx(), osc = null, buzz = null, started = false, done = false;
+  var ctx = null, osc = null, buzz = null, playing = false, done = false, wasHidden = false;
   var wakeEvents = ['click', 'touchend', 'pointerup', 'keydown'];
+  function ignore() {}
+
+  if (!Ctx) {                       // 소리를 지원하지 않는 환경: 깜빡임만
+    flash.hidden = false;
+    setTimeout(function () { flash.hidden = true; }, SECONDS * 1000);
+    return;
+  }
+  // 아이폰 무음 모드에서도 소리가 나도록 (지원하는 iOS 버전)
+  try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) {}
+
+  function teardown() {
+    clearInterval(buzz);
+    if (osc) { osc.onended = null; try { osc.stop(); } catch (e) {} osc = null; }
+    if (ctx) { ctx.onstatechange = null; ctx.close().catch(ignore); ctx = null; }
+    playing = false;
+    slider.hidden = true;
+    document.body.classList.remove('alarm');
+  }
+
+  // 경고 대기: 깜빡임은 바로 시작, 소리는 허용되면 바로 / 아니면 첫 터치 때
+  function arm() {
+    teardown();
+    done = false;
+    startX = null;
+    place(0);
+    flash.hidden = false;
+    ctx = new Ctx();
+    ctx.onstatechange = play;
+    ctx.resume().then(play).catch(ignore);
+    play();
+  }
 
   function play() {
-    if (started || done || ctx.state !== 'running') return;
-    started = true;
+    if (playing || done || !ctx || ctx.state !== 'running') return;
+    playing = true;
     var gain = ctx.createGain(), t = ctx.currentTime;
     osc = ctx.createOscillator();
     osc.type = 'square';
@@ -114,23 +153,30 @@
   function stop() {
     if (done) return;
     done = true;
-    clearInterval(buzz);
+    teardown();
+    flash.hidden = true;
     if (navigator.vibrate) { try { navigator.vibrate(0); } catch (e) {} }
-    try { osc.onended = null; osc.stop(); } catch (e) {}
-    ctx.close();
-    slider.hidden = true;
-    document.body.classList.remove('alarm');
   }
 
-  // 브라우저가 자동 재생을 막으면 첫 터치 때 시작
+  // 첫 터치: 터치하는 순간에 소리 장치를 깨움
   function wake() {
-    if (started || done) return;
-    ctx.resume().then(play);
+    if (playing || done || !ctx) return;
+    try {
+      var silent = ctx.createBufferSource();
+      silent.buffer = ctx.createBuffer(1, 1, 22050);
+      silent.connect(ctx.destination);
+      silent.start(0);
+    } catch (e) {}
+    ctx.resume().then(play).catch(ignore);
   }
   wakeEvents.forEach(function (name) { document.addEventListener(name, wake); });
-  ctx.onstatechange = play;
-  play();
-  wake();
+
+  // 다른 앱에 갔다 돌아오거나 같은 탭이 다시 열리면 경고 재작동
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden) wasHidden = true;
+    else if (wasHidden) { wasHidden = false; arm(); }
+  });
+  window.addEventListener('pageshow', function (e) { if (e.persisted) arm(); });
 
   // 밀어서 끄기: 끝까지(90% 이상) 밀어야 꺼지고, 덜 밀면 제자리로
   var startX = null, moved = 0;
@@ -152,6 +198,8 @@
   knob.addEventListener('pointerup', function () { release(false); });
   knob.addEventListener('pointercancel', function () { release(true); });
   knob.addEventListener('keydown', function (e) { if (e.key === 'ArrowRight' || e.key === 'End') stop(); });
+
+  arm();
 })();
 </script>
 </body>
