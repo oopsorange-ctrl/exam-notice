@@ -38,6 +38,15 @@
     background: #f8f9fa; border-radius: 10px; padding: 12px 14px;
   }
   footer { text-align: center; font-size: 12px; color: #8a9099; margin-top: 18px; }
+  body.alarm { padding-bottom: 120px; }
+  #slider { position: fixed; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom)); transform: translateX(-50%);
+    width: min(360px, calc(100% - 32px)); height: 64px; border-radius: 999px; background: #c62828; color: #fff;
+    box-shadow: 0 6px 20px rgba(0,0,0,.25); user-select: none; -webkit-user-select: none; touch-action: none; }
+  #slider[hidden] { display: none; }
+  #slider .label { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+    padding-left: 40px; font-size: 17px; font-weight: 700; pointer-events: none; }
+  #knob { position: absolute; top: 6px; left: 6px; width: 52px; height: 52px; border-radius: 50%; border: 0;
+    background: #fff; color: #c62828; font-size: 24px; font-weight: 800; cursor: grab; touch-action: none; }
 </style>
 </head>
 <body>
@@ -59,5 +68,91 @@
   </div>
   <footer>창현고등학교 · 이 페이지는 별도의 접속 기록이나 개인정보를 수집하지 않습니다(호스팅 서비스인 GitHub의 기본 로그는 제외).</footer>
 </main>
+<div id="slider" hidden>
+  <span class="label">밀어서 소리 끄기 »</span>
+  <button id="knob" type="button" aria-label="오른쪽으로 밀어서 소리 끄기">→</button>
+</div>
+<script>
+(function () {
+  var SECONDS = 30;      // 자동으로 꺼지는 시간(초)
+  var VOLUME = 0.25;     // 음량(0~1)
+  var Ctx = window.AudioContext || window.webkitAudioContext;
+  if (!Ctx) return;
+  var slider = document.getElementById('slider'), knob = document.getElementById('knob');
+  var ctx = new Ctx(), osc = null, buzz = null, started = false, done = false;
+  var wakeEvents = ['click', 'touchend', 'pointerup', 'keydown'];
+
+  function play() {
+    if (started || done || ctx.state !== 'running') return;
+    started = true;
+    var gain = ctx.createGain(), t = ctx.currentTime;
+    osc = ctx.createOscillator();
+    osc.type = 'square';
+    osc.frequency.value = 1000;               // 삐- 음 높이(Hz)
+    gain.gain.setValueAtTime(0, t);
+    for (var s = 0; s < SECONDS; s += 0.8) {  // 0.55초 울리고 0.25초 쉼
+      gain.gain.setValueAtTime(0, t + s);
+      gain.gain.linearRampToValueAtTime(VOLUME, t + s + 0.02);
+      gain.gain.setValueAtTime(VOLUME, t + s + 0.53);
+      gain.gain.linearRampToValueAtTime(0, t + s + 0.55);
+    }
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.onended = stop;
+    osc.start(t);
+    osc.stop(t + SECONDS);
+    vibrate();
+    buzz = setInterval(vibrate, 1600);
+    slider.hidden = false;
+    document.body.classList.add('alarm');
+  }
+
+  function vibrate() {
+    if (navigator.vibrate) { try { navigator.vibrate([550, 250, 550]); } catch (e) {} }
+  }
+
+  function stop() {
+    if (done) return;
+    done = true;
+    clearInterval(buzz);
+    if (navigator.vibrate) { try { navigator.vibrate(0); } catch (e) {} }
+    try { osc.onended = null; osc.stop(); } catch (e) {}
+    ctx.close();
+    slider.hidden = true;
+    document.body.classList.remove('alarm');
+  }
+
+  // 브라우저가 자동 재생을 막으면 첫 터치 때 시작
+  function wake() {
+    if (started || done) return;
+    ctx.resume().then(play);
+  }
+  wakeEvents.forEach(function (name) { document.addEventListener(name, wake); });
+  ctx.onstatechange = play;
+  play();
+  wake();
+
+  // 밀어서 끄기: 끝까지(90% 이상) 밀어야 꺼지고, 덜 밀면 제자리로
+  var startX = null, moved = 0;
+  function max() { return slider.clientWidth - knob.offsetWidth - 12; }
+  function place(x) { knob.style.transform = 'translateX(' + x + 'px)'; }
+  knob.addEventListener('pointerdown', function (e) {
+    startX = e.clientX; moved = 0; knob.setPointerCapture(e.pointerId);
+  });
+  knob.addEventListener('pointermove', function (e) {
+    if (startX === null) return;
+    moved = Math.max(0, Math.min(e.clientX - startX, max()));
+    place(moved);
+  });
+  function release(cancelled) {
+    if (startX === null) return;
+    startX = null;
+    if (!cancelled && moved >= max() * 0.9) stop(); else place(0);
+  }
+  knob.addEventListener('pointerup', function () { release(false); });
+  knob.addEventListener('pointercancel', function () { release(true); });
+  knob.addEventListener('keydown', function (e) { if (e.key === 'ArrowRight' || e.key === 'End') stop(); });
+})();
+</script>
 </body>
 </html>
